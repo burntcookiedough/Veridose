@@ -8,7 +8,8 @@ Handles:
  - Verifying pill via InferenceTFLite
 """
 
-import os, time, logging, cv2, random, glob
+import os, time, logging, cv2, random, glob, subprocess, tempfile
+from camera_lock import camera_lock
 import inference_tflite
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -21,18 +22,49 @@ except ImportError:
     ON_PI = False
 
 def capture_image(camera_index=0, width=640, height=480, save_path=None):
-    """Capture one frame from camera."""
-    cap = cv2.VideoCapture(camera_index)
-    if not cap.isOpened():
-        raise RuntimeError("Cannot open camera")
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-    for _ in range(5): cap.read(); time.sleep(0.05)
-    ret, frame = cap.read(); cap.release()
-    if not ret: raise RuntimeError("Capture failed")
-    if save_path:
-        cv2.imwrite(save_path, frame)
-    return frame, save_path
+    """Capture one frame from camera using rpicam-still."""
+    with camera_lock:
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmpfile:
+            temp_path = tmpfile.name
+        
+        try:
+            # Command to capture an image with rpicam-still
+            command = [
+                "rpicam-still",
+                "--width", str(width),
+                "--height", str(height),
+                "--output", temp_path,
+                "--timeout", "1000",  # 1 second timeout
+                "--nopreview"
+            ]
+            
+            # Execute the command
+            result = subprocess.run(command, capture_output=True, text=True, check=True)
+            logging.info("rpicam-still output: %s", result.stdout)
+            
+            # Read the captured image
+            frame = cv2.imread(temp_path)
+            if frame is None:
+                raise RuntimeError("Failed to read captured image from temporary file.")
+                
+            if save_path:
+                os.rename(temp_path, save_path)
+                logging.info(f"Image saved to {save_path}")
+                return frame, save_path
+            else:
+                # If not saving, return the frame and the temporary path
+                return frame, temp_path
+
+        except FileNotFoundError:
+            raise RuntimeError("rpicam-still command not found. Make sure rpicam-apps is installed.")
+        except subprocess.CalledProcessError as e:
+            error_message = f"rpicam-still failed with exit code {e.returncode}\nStderr: {e.stderr}"
+            logging.error(error_message)
+            raise RuntimeError(error_message)
+        finally:
+            # Clean up the temporary file if it still exists and wasn't moved
+            if save_path is None and os.path.exists(temp_path):
+                os.remove(temp_path)
 
 def dispense_and_verify(expected_label, camera_index=0):
     """

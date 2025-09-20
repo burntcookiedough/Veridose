@@ -7,7 +7,8 @@ face_auth.py (OpenCV-based with pill mapping)
 - Each user is mapped to the pill they are allowed to take
 """
 
-import os, time, pickle, json, argparse, logging
+import os, time, pickle, json, argparse, logging, subprocess, tempfile
+from camera_lock import camera_lock
 from typing import Dict, List, Tuple, Optional
 import cv2, numpy as np
 
@@ -45,12 +46,40 @@ def save_map(m: Dict[str,str]):
     with open(MAP_PATH,"w") as f: json.dump(m,f,indent=2)
 
 def capture_frame(camera_index:int=0) -> np.ndarray:
-    cap = cv2.VideoCapture(camera_index)
-    if not cap.isOpened(): raise RuntimeError("Camera not available")
-    for _ in range(5): cap.read(); time.sleep(0.05)
-    ret,frame = cap.read(); cap.release()
-    if not ret: raise RuntimeError("Failed to capture frame")
-    return frame
+    """Capture one frame from camera using rpicam-still."""
+    with camera_lock:
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmpfile:
+            temp_path = tmpfile.name
+        
+        try:
+            # Command to capture an image with rpicam-still
+            command = [
+                "rpicam-still",
+                "-o", temp_path,
+                "-t", "500",  # 500ms timeout
+                "-n"  # No preview
+            ]
+            
+            # Execute the command
+            subprocess.run(command, check=True, capture_output=True, text=True)
+            
+            # Read the captured image
+            frame = cv2.imread(temp_path)
+            if frame is None:
+                raise RuntimeError("Failed to read captured image from temporary file.")
+                
+            return frame
+
+        except FileNotFoundError:
+            raise RuntimeError("rpicam-still command not found. Make sure rpicam-apps is installed.")
+        except subprocess.CalledProcessError as e:
+            error_message = f"rpicam-still failed with exit code {e.returncode}\nStderr: {e.stderr}"
+            logging.error(error_message)
+            raise RuntimeError(error_message)
+        finally:
+            # Clean up the temporary file
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
 
 def detect_faces(frame_bgr):
     gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
@@ -93,19 +122,19 @@ def enroll(username:str,pill:str,image:Optional[str]=None,camera_index:int=0):
 # Authenticate
 # ----------------------
 def authenticate(camera_index:int=0,threshold:float=0.6,timeout:float=10, show_preview: bool = False):
+    logging.info("Starting authentication...")
     start=time.time()
     db=load_db()
     mapping=load_map()
-    
-    cap = cv2.VideoCapture(camera_index)
-    if not cap.isOpened():
-        raise RuntimeError("Could not open camera.")
 
     while time.time() - start < timeout:
-        ret, frame = cap.read()
-        if not ret:
-            logging.error("Failed to grab frame from camera.")
-            break
+        try:
+            logging.info("Capturing frame...")
+            frame = capture_frame(camera_index=camera_index)
+            logging.info("Frame captured successfully.")
+        except Exception as e:
+            logging.error(f"Error capturing frame: {e}")
+            return False, None, None, None
 
         boxes = detect_faces(frame)
         best_user, best_score, pill = None, -1, None
@@ -124,6 +153,7 @@ def authenticate(camera_index:int=0,threshold:float=0.6,timeout:float=10, show_p
             if best_user and best_score >= threshold:
                 pill = mapping.get(best_user)
                 match_found = True
+                logging.info(f"Match found: {best_user} with score {best_score}")
                 if show_preview:
                     x, y, w, h = box
                     cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 2)
@@ -136,14 +166,14 @@ def authenticate(camera_index:int=0,threshold:float=0.6,timeout:float=10, show_p
                 break
         
         if match_found:
-            cap.release()
             if show_preview:
                 cv2.destroyAllWindows()
+            logging.info("Authentication successful.")
             return True, best_user, pill, best_score
 
-    cap.release()
     if show_preview:
         cv2.destroyAllWindows()
+    logging.info("Authentication timed out.")
     return False, None, None, None
 
 # ----------------------

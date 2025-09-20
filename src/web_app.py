@@ -8,7 +8,8 @@ Beautiful Flask web interface for Veri-Dose.
 - Shows last dispense result with image
 """
 
-import os, logging, cv2, shutil
+import os, logging, cv2, shutil, subprocess, tempfile, time
+from camera_lock import camera_lock
 from flask import Flask, request, render_template_string, redirect, url_for, Response
 import face_auth, orchestrator
 
@@ -23,14 +24,45 @@ camera_index = 0
 # Camera feed generator
 # ------------------------
 def gen_frames():
-    cap = cv2.VideoCapture(camera_index)
     while True:
-        success, frame = cap.read()
-        if not success:
-            break
-        _, buffer = cv2.imencode('.jpg', frame)
-        yield (b'--frame\r\n'
-               b'Content-Type: image/jpeg\r\n\r\n' + buffer.tobytes() + b'\r\n')
+        with camera_lock:
+            with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmpfile:
+                temp_path = tmpfile.name
+            
+            try:
+                # Command to capture an image with rpicam-still
+                command = [
+                    "rpicam-still",
+                    "-o", temp_path,
+                    "-t", "1",  # Minimal timeout to capture as fast as possible
+                    "-n",  # No preview
+                    "--width", "640",
+                    "--height", "480"
+                ]
+                
+                # Execute the command
+                subprocess.run(command, check=True, capture_output=True, text=True)
+                
+                # Read the captured image
+                frame = cv2.imread(temp_path)
+                if frame is None:
+                    continue
+
+                _, buffer = cv2.imencode('.jpg', frame)
+                yield (b'--frame\r\n'
+                       b'Content-Type: image/jpeg\r\n\r\n' + buffer.tobytes() + b'\r\n')
+
+            except Exception as e:
+                logging.error(f"Error in gen_frames: {e}")
+                # If there's an error, yield a placeholder image or nothing
+                pass
+            finally:
+                # Clean up the temporary file
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+        
+        # Control the frame rate
+        time.sleep(0.1)  # Adjust for desired frame rate
 
 @app.route("/video_feed")
 def video_feed():
