@@ -13,3 +13,6 @@ tflite-runtime==2.11.0
 
 # Logging helpers
 loguru>=0.7.0
+
+# Face detection
+mediapipe>=0.10.0
