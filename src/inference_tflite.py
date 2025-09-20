@@ -4,9 +4,9 @@ inference_tflite.py
 
 Robust TFLite inference helper for Veri-Dose.
 
-Now always applies temperature scaling calibration:
+Always applies temperature scaling calibration:
  - Uses T from T_val.json
- - Outputs only calibrated probabilities
+ - Outputs calibrated probabilities
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import numpy as np
 try:
     import cv2
 except Exception as e:
-    raise RuntimeError("OpenCV (cv2) is required. Install in your venv: pip install opencv-python") from e
+    raise RuntimeError("OpenCV (cv2) is required. Install: pip install opencv-python") from e
 
 # -----------------------
 # Defaults / paths
@@ -26,8 +26,6 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_MODEL = os.path.normpath(os.path.join(SCRIPT_DIR, os.pardir, "models", "final_model_finetuned_int8_calibrated.tflite"))
 DEFAULT_LABELS = os.path.normpath(os.path.join(SCRIPT_DIR, os.pardir, "models", "labels.txt"))
 DEFAULT_T_FILE = os.path.normpath(os.path.join(SCRIPT_DIR, os.pardir, "models", "T_val.json"))
-DEFAULT_DATASET_DIR = os.path.normpath(os.path.join(SCRIPT_DIR, os.pardir, "Augmented_Dataset_Balanced", "test"))
-DEFAULT_CACHE_FILE = os.path.join(SCRIPT_DIR, ".dataset_cache.json")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -109,7 +107,7 @@ class TFLiteModel:
             raise RuntimeError(f"Unexpected input shape: {self.input_shape}")
         return int(h), int(w)
 
-    def preprocess(self, frame_bgr: np.ndarray, preprocess: str = "0-1") -> np.ndarray:
+    def preprocess(self, frame_bgr: np.ndarray, preprocess: str = "mobilenet") -> np.ndarray:
         h, w = self._get_hw()
         img = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         img = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
@@ -127,7 +125,7 @@ class TFLiteModel:
         q = float_img / scale + zero_point if scale != 0 else float_img
         return np.expand_dims(np.clip(np.round(q), 0, 255).astype(self.input_dtype), axis=0)
 
-    def predict_from_frame(self, frame_bgr: np.ndarray, preprocess: str = "0-1", top_k: int = 3) -> dict:
+    def predict_from_frame(self, frame_bgr: np.ndarray, preprocess: str = "mobilenet", top_k: int = 3) -> dict:
         inp = self.preprocess(frame_bgr, preprocess=preprocess)
         self.interpreter.set_tensor(self.input_index, inp)
         start = time.time()
@@ -158,7 +156,7 @@ class TFLiteModel:
             "raw_output": out.tolist()
         }
 
-    def predict_from_imagefile(self, image_path: str, preprocess: str = "0-1", top_k: int = 3) -> dict:
+    def predict_from_imagefile(self, image_path: str, preprocess: str = "mobilenet", top_k: int = 3) -> dict:
         if not os.path.isfile(image_path):
             raise FileNotFoundError(image_path)
         frame = cv2.imread(image_path)
@@ -168,13 +166,27 @@ class TFLiteModel:
 
 
 # -----------------------
+# Public API
+# -----------------------
+def run_inference(image_path: str, model_path: str = DEFAULT_MODEL, labels_path: str = DEFAULT_LABELS) -> Tuple[str, float]:
+    """
+    Run inference on one image file.
+    Returns (predicted_label, confidence).
+    """
+    model = TFLiteModel(model_path=model_path, labels_path=labels_path)
+    res = model.predict_from_imagefile(image_path, top_k=1)
+    top = res["topk"][0]
+    return top["label"], top["confidence"]
+
+
+# -----------------------
 # CLI
 # -----------------------
 def _parse_args():
     p = argparse.ArgumentParser(description="TFLite inference helper (always calibrated)")
     p.add_argument("--model", type=str, default=DEFAULT_MODEL, help="Path to tflite model")
     p.add_argument("--labels", type=str, default=DEFAULT_LABELS, help="Path to labels.txt")
-    p.add_argument("--image", type=str, help="Path to image file to classify")
+    p.add_argument(" --image", type=str, help="Path to image file to classify")
     p.add_argument("--topk", type=int, default=3, help="Top-K results to return")
     return p.parse_args()
 
@@ -183,7 +195,7 @@ def main():
     args = _parse_args()
     model = TFLiteModel(model_path=args.model, labels_path=args.labels)
     if args.image:
-        res = model.predict_from_imagefile(args.image, preprocess="mobilenet", top_k=args.topk)
+        res = model.predict_from_imagefile(args.image, top_k=args.topk)
         print("Image:", args.image)
         print("Calibrated predictions:")
         for r in res["topk"]:
@@ -191,7 +203,7 @@ def main():
         print("All probs:", res["probs"])
         print(f"Inference time: {res['inference_ms']:.2f} ms")
     else:
-        print("Please provide --image or extend CLI for capture/eval as needed.")
+        print("Please provide --image")
 
 
 if __name__ == "__main__":

@@ -1,21 +1,15 @@
-# TFLite runtime (smaller & faster than full TensorFlow)
-tflite-runtime==2.14.0
+# Core scientific stack
+numpy>=1.24.0
+pillow>=10.0.0
 
-# Face detection/auth
-mediapipe==0.10.14
+# Flask web interface
+flask>=2.3.0
 
-# Computer vision
-opencv-python==4.10.0.84
+# OpenCV (for camera + preprocessing)
+opencv-python>=4.8.0.76
 
-# Numerical + Data
-numpy==1.26.4
-pandas==2.2.2
+# TensorFlow Lite Runtime (optimized for Raspberry Pi)
+tflite-runtime==2.11.0
 
-# Database + Web (for scheduler/logger + optional UI)
-sqlite-utils==3.36
-flask==3.0.3
-fastapi==0.111.0
-uvicorn==0.30.1
-
-# Utilities
-tqdm==4.66.4
+# Logging helpers
+loguru>=0.7.0

@@ -1,49 +1,61 @@
 #!/bin/bash
 set -e
 
-echo "🚀 Veri-Dose Raspberry Pi setup starting..."
-
-# ---- Config ----
 VENV_NAME="venv310"
 REQ_FILE="requirements_rpi.txt"
 
-# ---- Check Python ----
-if ! command -v python3.10 &> /dev/null
-then
-    echo "❌ Python 3.10 not found. Please install Python 3.10 on your Pi."
+echo "Veri-Dose Raspberry Pi setup starting..."
+
+# ---- Check Python 3.10 availability ----
+if command -v python3.10 &>/dev/null; then
+    PY_VER=$(python3.10 --version)
+    echo "Found $PY_VER"
+else
+    echo "Python 3.10 not found. Please install Python 3.10 (64-bit) and try again."
     exit 1
 fi
 
-# ---- Create venv ----
+# ---- Create venv with Python 3.10 ----
 if [ ! -d "$VENV_NAME" ]; then
-    echo "📦 Creating Python 3.10 virtual environment: $VENV_NAME"
-    python3.10 -m venv $VENV_NAME
+    echo "Creating Python 3.10 virtual environment: $VENV_NAME"
+    python3.10 -m venv "$VENV_NAME"
 else
-    echo "ℹ️  Virtual environment $VENV_NAME already exists, skipping."
+    echo "Virtual environment $VENV_NAME already exists, skipping."
 fi
 
 # ---- Activate venv ----
-echo "🔑 Activating virtual environment..."
-source $VENV_NAME/bin/activate
+echo "Activating virtual environment..."
+# shellcheck disable=SC1090
+source "$VENV_NAME/bin/activate"
 
-# ---- Upgrade pip ----
-echo "⬆️  Upgrading pip..."
-pip install --upgrade pip
+# ---- Upgrade pip / setuptools / wheel ----
+echo "Upgrading pip, setuptools and wheel..."
+python -m pip install --upgrade pip setuptools wheel
+
+# ---- Install Raspberry Pi runtime helpers ----
+echo "Installing platform-specific helpers..."
+# On Pi, tflite-runtime is better than full tensorflow
+pip install --upgrade tflite-runtime --prefer-binary --no-cache-dir || true
 
 # ---- Install requirements ----
 if [ -f "$REQ_FILE" ]; then
-    echo "📥 Installing requirements from $REQ_FILE..."
-    pip install -r $REQ_FILE
+    echo "Installing requirements from $REQ_FILE..."
+    python -m pip install -r "$REQ_FILE" --prefer-binary
+    if [ $? -eq 0 ]; then
+        echo "All requirements installed successfully."
+    else
+        echo "Some dependencies failed. Please check logs."
+    fi
 else
-    echo "❌ $REQ_FILE not found. Please copy it to the project root."
+    echo "$REQ_FILE not found. Please place the correct requirements file in the project root."
     exit 1
 fi
 
-# ---- Prepare folders ----
-echo "📂 Creating project folders..."
+# ---- Create project folders ----
+echo "Creating project folders..."
 mkdir -p models
 mkdir -p data/verification_runs
 mkdir -p auth
 
-echo "✅ Setup complete!"
-echo "➡️  To activate your environment, run: source $VENV_NAME/bin/activate"
+echo "Setup complete!"
+echo "To activate the environment later, run: source $VENV_NAME/bin/activate"
