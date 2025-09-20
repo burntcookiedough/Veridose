@@ -1,24 +1,24 @@
 #!/bin/bash
 set -e
 
-VENV_NAME="venv310"
+VENV_NAME="venv311"
 REQ_FILE="requirements_rpi.txt"
 
 echo "Veri-Dose Raspberry Pi setup starting..."
 
-# ---- Check Python 3.10 availability ----
-if command -v python3.10 &>/dev/null; then
-    PY_VER=$(python3.10 --version)
+# ---- Check Python 3.11 availability ----
+if command -v python3.11 &>/dev/null; then
+    PY_VER=$(python3.11 --version)
     echo "Found $PY_VER"
 else
-    echo "Python 3.10 not found. Please install Python 3.10 (64-bit) and try again."
+    echo "Python 3.11 not found. Please install Python 3.11 (64-bit) and try again."
     exit 1
 fi
 
-# ---- Create venv with Python 3.10 ----
+# ---- Create venv with Python 3.11 ----
 if [ ! -d "$VENV_NAME" ]; then
-    echo "Creating Python 3.10 virtual environment: $VENV_NAME"
-    python3.10 -m venv "$VENV_NAME"
+    echo "Creating Python 3.11 virtual environment: $VENV_NAME"
+    python3.11 -m venv "$VENV_NAME"
 else
     echo "Virtual environment $VENV_NAME already exists, skipping."
 fi

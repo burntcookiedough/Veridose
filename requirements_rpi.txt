@@ -9,7 +9,7 @@ flask>=2.3.0
 opencv-python>=4.8.0.76
 
 # TensorFlow Lite Runtime (optimized for Raspberry Pi)
-tflite-runtime==2.11.0
+tflite-runtime==2.14.0
 
 # Logging helpers
 loguru>=0.7.0
