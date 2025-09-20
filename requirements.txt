@@ -1,0 +1,26 @@
+# Windows / dev machine (x86_64)
+# TensorFlow: use 2.20.0 because your pip environment reported only 2.20.x wheels available
+tensorflow==2.20.0
+
+# Pre-install the MSVC runtime helper (helps avoid DLL import failures later)
+msvc-runtime
+
+# Face detection/auth (try the latest 0.10.x that provides cp310 wheels)
+mediapipe==0.10.21
+
+# Computer vision
+opencv-python==4.10.0.84
+opencv-contrib-python==4.10.0.84
+
+# Numerical + Data
+numpy==1.26.4
+pandas==2.2.2
+
+# Database + Web
+sqlite-utils==3.36
+flask==3.0.3
+fastapi==0.111.0
+uvicorn==0.30.1
+
+# Utilities
+tqdm==4.66.4

@@ -1,333 +1,415 @@
 #!/usr/bin/env python3
-# camera_capture.py
-# Simple, robust webcam capture utility for Veri-Dose project.
-# Saves images to data/verification_runs by default.
-#
-# Usage examples:
-#   python camera_capture.py                    # capture one image from default camera (index 0)
-#   python camera_capture.py --count 5 --interval 1
-#   python camera_capture.py --mock-image path/to/sample.jpg
-#   python camera_capture.py --list-cameras
-#
-# Author: ChatGPT (for your project). Run: python3 camera_capture.py --help
+"""
+face_auth.py (Mediapipe-based)
 
+Lightweight face enrollment & authentication for Veri-Dose.
+
+Usage examples (run from src/):
+
+  # Enroll from image file:
+  python face_auth.py enroll --username patientA --image ../samples/patientA1.jpg
+
+  # Enroll from webcam (5 captures, camera index 0):
+  python face_auth.py enroll --username patientA --capture --num-captures 5 --camera-index 0
+
+  # Authenticate live from webcam for up to 10 seconds (show preview):
+  python face_auth.py auth --timeout 10 --camera-index 0 --show
+
+  # List enrolled users:
+  python face_auth.py list
+
+  # Remove a user:
+  python face_auth.py remove --username patientA
+
+Notes:
+ - Requires: pip install mediapipe opencv-python numpy
+ - If camera_capture.py exists in the same folder it will be used for captures; otherwise OpenCV is used.
+ - Embeddings are simple deterministic vectors (resize+flatten+L2). For higher accuracy, replace embed_face() with a TFLite embedding model.
+"""
+
+from __future__ import annotations
 import os
 import time
-import argparse
+import pickle
 import logging
-from datetime import datetime
-from typing import Tuple, Optional, Generator, List, Any
+import argparse
+from typing import Dict, List, Tuple, Optional
 
-import cv2  # OpenCV
+import cv2
+import numpy as np
 
-# Default output dir
-OUTPUT_DIR = os.path.join("data", "verification_runs")
-os.makedirs(OUTPUT_DIR, exist_ok=True)
+# Try to import camera_capture (optional)
+try:
+    import camera_capture
+except Exception:
+    camera_capture = None
 
-# Configure logging (simple)
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
+# Mediapipe
+try:
+    import mediapipe as mp
+except Exception as e:
+    raise RuntimeError("mediapipe is required. Install with: pip install mediapipe") from e
+
+mp_face_detection = mp.solutions.face_detection
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+AUTH_DIR = os.path.join(SCRIPT_DIR, "auth")
+os.makedirs(AUTH_DIR, exist_ok=True)
+ENC_PATH = os.path.join(AUTH_DIR, "encodings.pkl")
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
 
-class CameraOpenError(RuntimeError):
-    """Raised when camera cannot be opened or read."""
-    pass
+# ----------------------
+# Persistence helpers
+# ----------------------
+def load_db() -> Dict[str, List[np.ndarray]]:
+    """Load encodings DB. Returns dict username -> list of numpy arrays."""
+    if not os.path.isfile(ENC_PATH):
+        return {}
+    with open(ENC_PATH, "rb") as f:
+        raw = pickle.load(f)
+    db: Dict[str, List[np.ndarray]] = {}
+    for user, enc_list in raw.items():
+        # ensure numpy arrays
+        db[user] = [np.asarray(e, dtype=np.float32) for e in enc_list]
+    return db
 
 
-class Camera:
+def save_db(db: Dict[str, List[np.ndarray]]):
+    """Save encodings DB to disk (pickle)."""
+    # convert numpy arrays to lists for safer pickle portability
+    serial = {user: [e.tolist() for e in encs] for user, encs in db.items()}
+    with open(ENC_PATH, "wb") as f:
+        pickle.dump(serial, f)
+    logging.info("Saved encodings DB to %s (users=%d)", ENC_PATH, len(db))
+
+
+# ----------------------
+# Camera capture fallback
+# ----------------------
+def capture_frame_fallback(camera_index: int = 0, width: int = 640, height: int = 480, warmup_frames: int = 5):
+    """Capture one frame using camera_capture if available, else OpenCV VideoCapture."""
+    if camera_capture is not None:
+        # call capture_image(save=False) and return frame
+        _, frame = camera_capture.capture_image(save=False, camera_index=camera_index, width=width, height=height, warmup_frames=warmup_frames)
+        return frame
+    # fallback using cv2
+    cap = cv2.VideoCapture(camera_index)
+    if not cap or not cap.isOpened():
+        raise RuntimeError(f"Unable to open camera index {camera_index}")
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    # warmup
+    for _ in range(warmup_frames):
+        cap.read()
+        time.sleep(0.05)
+    ret, frame = cap.read()
+    cap.release()
+    if not ret or frame is None:
+        raise RuntimeError("Failed to capture frame from camera")
+    return frame
+
+
+# ----------------------
+# Face detection & embedding
+# ----------------------
+def detect_faces_with_detector(detector, frame_bgr):
     """
-    Context manager for cv2.VideoCapture with simple warm-up and size setting.
-    Use like:
-      with Camera(index=0, width=640, height=480) as cam:
-          ret, frame = cam.read()
+    Given an instantiated Mediapipe FaceDetection object and a BGR frame,
+    returns list of bounding boxes (x, y, w, h) in pixel coordinates.
     """
+    if frame_bgr is None:
+        return []
+    rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+    results = detector.process(rgb)
+    boxes = []
+    if not results or not results.detections:
+        return boxes
+    h, w, _ = frame_bgr.shape
+    for det in results.detections:
+        bbox = det.location_data.relative_bounding_box
+        x = int(max(0, bbox.xmin) * w)
+        y = int(max(0, bbox.ymin) * h)
+        bw = int(max(1, bbox.width) * w)
+        bh = int(max(1, bbox.height) * h)
+        # clip
+        if x + bw > w:
+            bw = w - x
+        if y + bh > h:
+            bh = h - y
+        boxes.append((x, y, bw, bh))
+    return boxes
 
-    def __init__(self, index: int = 0, width: int = 640, height: int = 480):
-        self.index = int(index)
-        self.width = int(width)
-        self.height = int(height)
-        self.cap: Optional[Any] = None
 
-    def __enter__(self):
-        # Create VideoCapture
-        self.cap = cv2.VideoCapture(self.index)
-        if not self.cap or not self.cap.isOpened():
-            raise CameraOpenError(f"Unable to open camera index {self.index}")
-        # Try to set resolution (may be ignored by some cameras)
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-        return self
+def extract_face_crop(frame_bgr, box: Tuple[int, int, int, int], expand: float = 0.15):
+    """
+    Extract face crop from frame using bounding box (x,y,w,h).
+    'expand' increases box size by fraction to include margin.
+    """
+    x, y, w_box, h_box = box
+    h, W, _ = frame_bgr.shape
+    pad_w = int(w_box * expand)
+    pad_h = int(h_box * expand)
+    x0 = max(0, x - pad_w)
+    y0 = max(0, y - pad_h)
+    x1 = min(W, x + w_box + pad_w)
+    y1 = min(h, y + h_box + pad_h)
+    crop = frame_bgr[y0:y1, x0:x1]
+    return crop
 
-    def warmup(self, frames: int = 5, delay: float = 0.05) -> None:
-        """
-        Read a few frames to allow auto-exposure/white balance to stabilize.
-        """
-        if not self.cap:
-            return
-        for _ in range(frames):
-            self.cap.read()
-            time.sleep(delay)
 
-    def read(self) -> Tuple[bool, Optional[Any]]:
-        if not self.cap:
-            return False, None
-        return self.cap.read()
+def embed_face(face_bgr, size: int = 128) -> np.ndarray:
+    """
+    Create a deterministic embedding vector for a face crop.
+    Current implementation: resize RGB crop -> flatten -> standardize -> L2-normalize.
+    (Simple, consistent; replace with a TFLite embedding model for production accuracy.)
+    """
+    if face_bgr is None or face_bgr.size == 0:
+        raise ValueError("Empty face image provided to embed_face")
+    face_rgb = cv2.cvtColor(face_bgr, cv2.COLOR_BGR2RGB)
+    face_resized = cv2.resize(face_rgb, (size, size), interpolation=cv2.INTER_AREA)
+    vec = face_resized.astype(np.float32).flatten()
+    # Standardize (zero mean, unit variance) then L2 normalize
+    mean = np.mean(vec)
+    std = np.std(vec) + 1e-10
+    vec = (vec - mean) / std
+    norm = np.linalg.norm(vec) + 1e-10
+    vec = vec / norm
+    return vec.astype(np.float32)
 
-    def __exit__(self, exc_type, exc, tb):
-        if self.cap:
+
+def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
+    """Cosine similarity between two normalized vectors (higher is more similar)."""
+    if a is None or b is None:
+        return -1.0
+    return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-10))
+
+
+# ----------------------
+# Enrollment
+# ----------------------
+def enroll_from_image(username: str, image_path: str, min_face_size_px: int = 20) -> int:
+    """Enroll first detected face from an image file. Returns number of encodings added (0/1)."""
+    if not os.path.isfile(image_path):
+        raise FileNotFoundError(image_path)
+    frame = cv2.imread(image_path)
+    if frame is None:
+        raise RuntimeError(f"cv2 failed to read {image_path}")
+    with mp_face_detection.FaceDetection(model_selection=0, min_detection_confidence=0.5) as detector:
+        boxes = detect_faces_with_detector(detector, frame)
+    if not boxes:
+        logging.warning("No face detected in image: %s", image_path)
+        return 0
+    # choose largest face (in case multiple)
+    boxes_sorted = sorted(boxes, key=lambda b: b[2] * b[3], reverse=True)
+    box = boxes_sorted[0]
+    if box[2] < min_face_size_px or box[3] < min_face_size_px:
+        logging.warning("Detected face is very small; skipping enrollment.")
+        return 0
+    crop = extract_face_crop(frame, box)
+    enc = embed_face(crop)
+    db = load_db()
+    db.setdefault(username, []).append(enc)
+    save_db(db)
+    logging.info("Enrolled user '%s' from image %s", username, image_path)
+    return 1
+
+
+def enroll_from_webcam(username: str, num_captures: int = 3, camera_index: int = 0, wait_between: float = 0.7, warmup_frames: int = 5) -> int:
+    """Capture multiple frames from webcam and enroll encodings. Returns count added."""
+    db = load_db()
+    db.setdefault(username, [])
+    added = 0
+    logging.info("Starting webcam enrollment for '%s' (captures=%d). Look at the camera.", username, num_captures)
+    with mp_face_detection.FaceDetection(model_selection=0, min_detection_confidence=0.5) as detector:
+        for i in range(num_captures):
             try:
-                self.cap.release()
-            except Exception:
-                pass
-            self.cap = None
-
-
-def find_available_cameras(max_index: int = 5, test_frames: int = 1, timeout_ms: int = 500) -> List[int]:
-    """
-    Probe camera indices 0..max_index-1 and return a list of indices that can be opened and read.
-    """
-    available = []
-    logging.info("Probing camera indices 0..%d", max_index - 1)
-    for idx in range(max_index):
-        cap = cv2.VideoCapture(idx)
-        ok = False
-        if cap is None or not cap.isOpened():
-            try:
-                cap.release()
-            except Exception:
-                pass
-            continue
-        # try to read few frames
-        start = time.time()
-        for _ in range(test_frames):
-            ret, _ = cap.read()
-            if ret:
-                ok = True
+                frame = capture_frame_fallback(camera_index=camera_index, warmup_frames=warmup_frames)
+            except Exception as e:
+                logging.error("Camera capture failed: %s", e)
                 break
-            if (time.time() - start) * 1000 > timeout_ms:
-                break
-        try:
-            cap.release()
-        except Exception:
-            pass
-        if ok:
-            available.append(idx)
-            logging.info("Found camera at index %d", idx)
-    return available
+            boxes = detect_faces_with_detector(detector, frame)
+            if not boxes:
+                logging.warning("No face detected in capture %d/%d", i + 1, num_captures)
+            else:
+                # if multiple faces detected, pick largest; if >1 face present, warn and skip that capture to avoid wrong enrollment
+                if len(boxes) > 1:
+                    logging.warning("Multiple faces detected in capture %d; skipping to avoid wrong enrollment.", i + 1)
+                else:
+                    crop = extract_face_crop(frame, boxes[0])
+                    enc = embed_face(crop)
+                    db[username].append(enc)
+                    added += 1
+                    logging.info("Captured encoding %d/%d", added, num_captures)
+            time.sleep(wait_between)
+    save_db(db)
+    logging.info("Enrollment complete for '%s' — %d encodings added.", username, added)
+    return added
 
 
-def _timestamped_filename(prefix: str = "capture", ext: str = ".jpg") -> str:
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    return f"{prefix}_{ts}{ext}"
-
-
-def capture_image(
-    save: bool = True,
-    filename: Optional[str] = None,
-    save_dir: str = OUTPUT_DIR,
-    camera_index: int = 0,
-    width: int = 640,
-    height: int = 480,
-    mirror: bool = False,
-    warmup_frames: int = 5,
-    retry_seconds: float = 3.0,
-    mock_image: Optional[str] = None,
-    convert_to_rgb: bool = False,
-) -> Tuple[Optional[str], Any]:
+# ----------------------
+# Authentication
+# ----------------------
+def authenticate_frame(frame_bgr, threshold: float = 0.6) -> Tuple[bool, Optional[str], Optional[float]]:
     """
-    Capture a single frame from webcam (or load a mock image).
-    Returns (saved_path or None, frame (BGR by default or RGB if convert_to_rgb=True)).
-
-    Parameters:
-      save: whether to write the image to disk
-      filename: exact filename to use (if None uses timestamped name)
-      save_dir: directory to write images
-      camera_index: webcam index (0 usually)
-      width, height: requested resolution (camera may ignore)
-      mirror: horizontally flip frame (useful for webcam preview)
-      warmup_frames: frames to read and discard to let camera auto-exposure stabilize
-      retry_seconds: total seconds to retry opening camera before failing
-      mock_image: path to an image file - skip webcam and load this (handy for testing)
-      convert_to_rgb: if True the returned frame is converted to RGB (useful for many ML pipelines)
+    Attempt authentication on a single frame.
+    Returns (matched_bool, username_or_None, best_score_or_None).
     """
-    if mock_image:
-        if not os.path.isfile(mock_image):
-            raise FileNotFoundError(f"Mock image not found: {mock_image}")
-        frame = cv2.imread(mock_image)
-        if frame is None:
-            raise RuntimeError(f"cv2.imread failed for mock image: {mock_image}")
-        if mirror:
-            frame = cv2.flip(frame, 1)
-        if convert_to_rgb:
-            frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        saved_path = None
-        if save:
-            os.makedirs(save_dir, exist_ok=True)
-            if filename is None:
-                filename = _timestamped_filename(prefix="mock")
-            saved_path = os.path.join(save_dir, filename)
-            ok = cv2.imwrite(saved_path, frame)
-            if not ok:
-                raise RuntimeError(f"Failed to write image to {saved_path}")
-        return saved_path, frame
-
-    # Try to open camera with retries until retry_seconds elapse
-    deadline = time.time() + float(retry_seconds)
-    last_err = None
-    while time.time() < deadline:
-        try:
-            with Camera(index=camera_index, width=width, height=height) as cam:
-                # warmup to stabilize exposure
-                cam.warmup(frames=warmup_frames)
-                ret, frame = cam.read()
-                if not ret or frame is None:
-                    last_err = RuntimeError("Camera opened but failed to read frame")
-                    time.sleep(0.1)
-                    continue
-                # optionally mirror
-                if mirror:
-                    frame = cv2.flip(frame, 1)
-                if convert_to_rgb:
-                    frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                saved_path = None
-                if save:
-                    os.makedirs(save_dir, exist_ok=True)
-                    if filename is None:
-                        filename = _timestamped_filename(prefix="capture")
-                    saved_path = os.path.join(save_dir, filename)
-                    ok = cv2.imwrite(saved_path, frame)
-                    if not ok:
-                        raise RuntimeError(f"Failed to write image to {saved_path}")
-                return saved_path, frame
-        except CameraOpenError as e:
-            last_err = e
-            logging.debug("CameraOpenError: %s", e)
-            time.sleep(0.2)
-            continue
-        except Exception as e:
-            last_err = e
-            logging.debug("Camera generic error: %s", e)
-            time.sleep(0.2)
-            continue
-    # If we get here -> failed
-    raise CameraOpenError(f"Failed to open/read camera index {camera_index} within {retry_seconds}s. Last error: {last_err}")
+    db = load_db()
+    if not db:
+        return False, None, None
+    with mp_face_detection.FaceDetection(model_selection=0, min_detection_confidence=0.5) as detector:
+        boxes = detect_faces_with_detector(detector, frame_bgr)
+    if not boxes:
+        return False, None, None
+    # choose largest face
+    boxes_sorted = sorted(boxes, key=lambda b: b[2] * b[3], reverse=True)
+    crop = extract_face_crop(frame_bgr, boxes_sorted[0])
+    enc = embed_face(crop)
+    best_user = None
+    best_score = -1.0
+    for user, enc_list in db.items():
+        for stored in enc_list:
+            score = cosine_similarity(enc, np.asarray(stored, dtype=np.float32))
+            if score > best_score:
+                best_score = score
+                best_user = user
+    if best_user is not None and best_score >= threshold:
+        return True, best_user, float(best_score)
+    return False, None, float(best_score) if best_score >= 0 else None
 
 
-def capture_batch(
-    count: int = 5,
-    interval: float = 1.0,
-    **capture_kwargs,
-) -> List[Tuple[Optional[str], Any]]:
-    """
-    Capture a batch of images. Returns list of (path, frame).
-    interval is seconds between captures.
-    Additional kwargs forwarded to capture_image.
-    """
-    results = []
-    logging.info("Starting batch capture: count=%d, interval=%.2fs", count, interval)
-    for i in range(count):
-        logging.info("Capturing image %d/%d ...", i + 1, count)
-        path, frame = capture_image(**capture_kwargs)
-        results.append((path, frame))
-        if i < count - 1:
-            time.sleep(interval)
-    logging.info("Batch capture complete.")
-    return results
-
-
-def capture_stream(camera_index: int = 0, width: int = 640, height: int = 480, warmup_frames: int = 5) -> Generator[Any, None, None]:
-    """
-    Yields frames from the camera. Useful for live face-auth loops.
-    Usage:
-      for frame in capture_stream():
-          # process frame (BGR)
-    """
-    with Camera(index=camera_index, width=width, height=height) as cam:
-        cam.warmup(frames=warmup_frames)
+def authenticate_webcam(timeout: float = 10.0, threshold: float = 0.6, camera_index: int = 0, show: bool = False):
+    """Attempt to authenticate via webcam for up to timeout seconds. Returns (matched,user,score) or (False,None,None)."""
+    logging.info("Starting live authentication (timeout=%.1fs, camera=%d)", timeout, camera_index)
+    start = time.time()
+    # Reuse a detector so we don't re-create for every frame
+    detector = mp_face_detection.FaceDetection(model_selection=0, min_detection_confidence=0.5)
+    try:
         while True:
-            ret, frame = cam.read()
-            if not ret or frame is None:
-                logging.warning("Stream read failed; exiting stream generator.")
+            try:
+                frame = capture_frame_fallback(camera_index=camera_index)
+            except Exception as e:
+                logging.error("Camera capture failed: %s", e)
                 break
-            yield frame
+            # detect & draw if requested
+            boxes = detect_faces_with_detector(detector, frame)
+            match, user, score = False, None, None
+            if boxes:
+                # pick largest
+                boxes_sorted = sorted(boxes, key=lambda b: b[2] * b[3], reverse=True)
+                crop = extract_face_crop(frame, boxes_sorted[0])
+                enc = embed_face(crop)
+                # compare to db
+                db = load_db()
+                best_user, best_score = None, -1.0
+                for u, enc_list in db.items():
+                    for stored in enc_list:
+                        sc = cosine_similarity(enc, np.asarray(stored, dtype=np.float32))
+                        if sc > best_score:
+                            best_score = sc
+                            best_user = u
+                if best_user is not None and best_score >= threshold:
+                    match, user, score = True, best_user, float(best_score)
+            if show:
+                # draw boxes & label
+                for (x, y, w_box, h_box) in boxes:
+                    cv2.rectangle(frame, (x, y), (x + w_box, y + h_box), (0, 255, 0), 2)
+                if match:
+                    cv2.putText(frame, f"{user} ({score:.2f})", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 0), 2)
+                cv2.imshow("Auth (press q to quit)", frame)
+                if cv2.waitKey(1) & 0xFF == ord("q"):
+                    break
+            if match:
+                logging.info("Authenticated %s (score=%.4f)", user, score)
+                if show:
+                    cv2.destroyAllWindows()
+                return True, user, score
+            if (time.time() - start) > timeout:
+                break
+        if show:
+            cv2.destroyAllWindows()
+    finally:
+        detector.close()
+    logging.info("Authentication timed out or no match found.")
+    return False, None, None
 
 
-# --------------------
+# ----------------------
 # CLI
-# --------------------
+# ----------------------
 def _parse_args():
-    p = argparse.ArgumentParser(description="Camera capture utility for Veri-Dose (webcam).")
-    p.add_argument("--camera-index", type=int, default=0, help="Camera index (default 0)")
-    p.add_argument("--width", type=int, default=640, help="Requested frame width")
-    p.add_argument("--height", type=int, default=480, help="Requested frame height")
-    p.add_argument("--mirror", action="store_true", help="Mirror the saved frame horizontally")
-    p.add_argument("--count", type=int, default=1, help="Number of frames to capture (default 1)")
-    p.add_argument("--interval", type=float, default=1.0, help="Seconds between captures for batch mode")
-    p.add_argument("--save-dir", type=str, default=OUTPUT_DIR, help=f"Directory to save captures (default: {OUTPUT_DIR})")
-    p.add_argument("--filename", type=str, default=None, help="Exact filename to save (optional)")
-    p.add_argument("--mock-image", type=str, default=None, help="Path to a mock image file (skip webcam)")
-    p.add_argument("--list-cameras", action="store_true", help="Probe and list available camera indices")
-    p.add_argument("--warmup-frames", type=int, default=5, help="Frames to read for camera warmup")
-    p.add_argument("--retry-seconds", type=float, default=3.0, help="Seconds to retry opening camera")
-    p.add_argument("--no-save", action="store_true", help="Do not save captured images (show only)")
-    p.add_argument("--max-probe", type=int, default=8, help="Max camera index to probe when using --list-cameras")
-    p.add_argument("--convert-to-rgb", action="store_true", help="Return frames converted to RGB (do not change saved file colors)")
+    p = argparse.ArgumentParser(description="Face auth (Mediapipe backend)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    # enroll
+    e = sub.add_parser("enroll", help="Enroll user (image or webcam)")
+    e.add_argument("--username", required=True, help="Username to enroll")
+    g = e.add_mutually_exclusive_group(required=True)
+    g.add_argument("--image", type=str, help="Path to image file")
+    g.add_argument("--capture", action="store_true", help="Capture from webcam for enrollment")
+    e.add_argument("--num-captures", type=int, default=3, help="Number of webcam captures (if using --capture)")
+    e.add_argument("--camera-index", type=int, default=0, help="Camera index for webcam")
+
+    # auth
+    a = sub.add_parser("auth", help="Authenticate live from webcam")
+    a.add_argument("--timeout", type=float, default=10.0, help="Seconds to search for a match")
+    a.add_argument("--threshold", type=float, default=0.6, help="Cosine similarity threshold (higher = stricter)")
+    a.add_argument("--camera-index", type=int, default=0, help="Camera index")
+    a.add_argument("--show", action="store_true", help="Show preview window during authentication")
+
+    # list
+    sub.add_parser("list", help="List enrolled users and count of encodings")
+
+    # remove
+    r = sub.add_parser("remove", help="Remove a user")
+    r.add_argument("--username", required=True, help="Username to remove from DB")
+
     return p.parse_args()
 
 
-def _main():
+def main():
     args = _parse_args()
-    if args.list_cameras:
-        cams = find_available_cameras(max_index=args.max_probe)
-        print("Available cameras:", cams)
+    if args.cmd == "enroll":
+        if args.image:
+            added = enroll_from_image(args.username, args.image)
+            if added > 0:
+                logging.info("Enrollment successful: %d encoding(s) added.", added)
+            else:
+                logging.warning("No encoding added (no face found).")
+        elif args.capture:
+            added = enroll_from_webcam(args.username, num_captures=args.num_captures, camera_index=args.camera_index)
+            logging.info("Enrollment finished: %d encoding(s) added.", added)
         return
 
-    save = not args.no_save
-    try:
-        if args.count <= 1:
-            path, frame = capture_image(
-                save=save,
-                filename=args.filename,
-                save_dir=args.save_dir,
-                camera_index=args.camera_index,
-                width=args.width,
-                height=args.height,
-                mirror=args.mirror,
-                warmup_frames=args.warmup_frames,
-                retry_seconds=args.retry_seconds,
-                mock_image=args.mock_image,
-                convert_to_rgb=args.convert_to_rgb,
-            )
-            if save:
-                logging.info("Saved image: %s", path)
-            else:
-                logging.info("Captured image (not saved).")
+    if args.cmd == "auth":
+        matched, user, score = authenticate_webcam(timeout=args.timeout, threshold=args.threshold, camera_index=args.camera_index, show=args.show)
+        if matched:
+            print("AUTHENTICATED", user, score)
         else:
-            results = capture_batch(
-                count=args.count,
-                interval=args.interval,
-                save=save,
-                filename=args.filename,
-                save_dir=args.save_dir,
-                camera_index=args.camera_index,
-                width=args.width,
-                height=args.height,
-                mirror=args.mirror,
-                warmup_frames=args.warmup_frames,
-                retry_seconds=args.retry_seconds,
-                mock_image=args.mock_image,
-                convert_to_rgb=args.convert_to_rgb,
-            )
-            for p, _ in results:
-                if save:
-                    logging.info("Saved: %s", p)
-    except Exception as e:
-        logging.error("Capture failed: %s", e)
-        raise
+            print("NOT_AUTHENTICATED")
+        return
+
+    if args.cmd == "list":
+        db = load_db()
+        if not db:
+            print("No users enrolled.")
+            return
+        for user, encs in db.items():
+            print(f"{user}: {len(encs)} encoding(s)")
+        return
+
+    if args.cmd == "remove":
+        db = load_db()
+        if args.username in db:
+            del db[args.username]
+            save_db(db)
+            print("Removed user", args.username)
+        else:
+            print("User not found:", args.username)
+        return
 
 
 if __name__ == "__main__":
-    _main()
+    main()

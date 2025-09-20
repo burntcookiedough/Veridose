@@ -1,0 +1,2 @@
+cd C:\Users\anshu\Desktop\Veridose
+.\venv310\Scripts\Activate.ps1

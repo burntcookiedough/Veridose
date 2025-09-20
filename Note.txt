@@ -1,0 +1,25 @@
+chmod +x setup.sh
+./setup.sh
+
+
+# Activate environment
+cd C:\Users\anshu\Desktop\Veridose
+.\venv310\Scripts\Activate.ps1
+
+# Install deps
+pip install -r requirements.txt
+
+# Build dataset cache
+cd src
+python inference_tflite.py --capture --mock-pills --dataset-dir ..\Augmented_Dataset_Balanced\test --refresh-cache
+
+# Fast mock-pills run
+python inference_tflite.py --capture --mock-pills --dataset-dir ..\Augmented_Dataset_Balanced\test
+
+# Inference on single image
+python inference_tflite.py --image ..\Augmented_Dataset_Balanced\test\Aspirin\aspirin_001.jpg
+
+# Face auth enrollment & auth
+python face_auth.py enroll --username patientA --capture --num-captures 5 --camera-index 0 --show --countdown 3 --embed-model ..\models\mobilefacenet.tflite
+python face_auth.py auth --timeout 10 --threshold 0.6 --camera-index 0 --show --embed-model ..\models\mobilefacenet.tflite
+
