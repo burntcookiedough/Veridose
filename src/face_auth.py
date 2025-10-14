@@ -1,200 +1,272 @@
 #!/usr/bin/env python3
 """
-face_auth.py (OpenCV-based with pill mapping)
-
-- Enroll a user with a username + pill name
-- Authenticate a user live from webcam
-- Each user is mapped to the pill they are allowed to take
+face_auth.py
+- Enroll users (face embedding + pill assignment)
+- Authenticate user by face (USB Camera auto-detect)
+- Dispense pill (Servo mapped to pill using pigpio, direct µs pulses)
+- Verify dispensed pill (Pi Camera via rpicam-still/libcamera-jpeg)
+- Save debug snapshots in src/debug_frames/
 """
 
-import os, time, pickle, json, argparse, logging, subprocess, tempfile
-from camera_lock import camera_lock
-from typing import Dict, List, Tuple, Optional
-import cv2, numpy as np
+import os, cv2, json, pickle, time, subprocess, shutil
+import numpy as np
+import pigpio
+from loguru import logger
+import mediapipe as mp
+import tflite_runtime.interpreter as tflite
+from inference_tflite import TFLiteModel
 
-# Use OpenCV's Haar cascade for face detection
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-CASCADE_PATH = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-face_cascade = cv2.CascadeClassifier(CASCADE_PATH)
+# -----------------------
+# Paths
+# -----------------------
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC_DIR = os.path.join(BASE_DIR, "src")
+MODELS_DIR = os.path.join(BASE_DIR, "models")
+DEBUG_DIR = os.path.join(SRC_DIR, "debug_frames")
 
-AUTH_DIR = os.path.join(SCRIPT_DIR, "auth")
-os.makedirs(AUTH_DIR, exist_ok=True)
-ENC_PATH = os.path.join(AUTH_DIR, "encodings.pkl")
-MAP_PATH = os.path.join(AUTH_DIR, "user_pills.json")
+os.makedirs(DEBUG_DIR, exist_ok=True)
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+ENC_FILE = os.path.join(SRC_DIR, "auth", "encodings.pkl")
+USER_FILE = os.path.join(SRC_DIR, "auth", "user_pills.json")
+FACE_MODEL = os.path.join(SRC_DIR, "models", "mobilefacenet.tflite")
+PILL_MODEL = os.path.join(MODELS_DIR, "final_model_finetuned_int8_calibrated.tflite")
+LABELS_FILE = os.path.join(MODELS_DIR, "labels.txt")
 
-# ----------------------
-# Helpers
-# ----------------------
-def load_db() -> Dict[str, List[np.ndarray]]:
-    if not os.path.isfile(ENC_PATH):
-        return {}
-    with open(ENC_PATH, "rb") as f:
-        raw = pickle.load(f)
-    return {u:[np.asarray(e,dtype=np.float32) for e in encs] for u,encs in raw.items()}
+# -----------------------
+# Load / init user data
+# -----------------------
+if os.path.exists(ENC_FILE):
+    with open(ENC_FILE, "rb") as f:
+        encodings_data = pickle.load(f)
+else:
+    encodings_data = {}
 
-def save_db(db: Dict[str, List[np.ndarray]]):
-    serial = {u:[e.tolist() for e in encs] for u,encs in db.items()}
-    with open(ENC_PATH,"wb") as f: pickle.dump(serial,f)
+if os.path.exists(USER_FILE):
+    with open(USER_FILE, "r") as f:
+        user_pills = json.load(f)
+else:
+    user_pills = {}
 
-def load_map() -> Dict[str,str]:
-    if not os.path.isfile(MAP_PATH): return {}
-    with open(MAP_PATH,"r") as f: return json.load(f)
+# -----------------------
+# Face detector + embedding model
+# -----------------------
+mp_face = mp.solutions.face_detection
+detector = mp_face.FaceDetection(model_selection=0, min_detection_confidence=0.7)
 
-def save_map(m: Dict[str,str]):
-    with open(MAP_PATH,"w") as f: json.dump(m,f,indent=2)
+face_interpreter = tflite.Interpreter(model_path=FACE_MODEL)
+face_interpreter.allocate_tensors()
+f_input = face_interpreter.get_input_details()[0]
+f_output = face_interpreter.get_output_details()[0]
+f_input_idx, f_output_idx = f_input["index"], f_output["index"]
+_, F_H, F_W, _ = f_input["shape"]
 
-def capture_frame(camera_index:int=0) -> np.ndarray:
-    """Capture one frame from camera using rpicam-still."""
-    with camera_lock:
-        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmpfile:
-            temp_path = tmpfile.name
-        
-        try:
-            # Command to capture an image with rpicam-still
-            command = [
-                "rpicam-still",
-                "-o", temp_path,
-                "-t", "500",  # 500ms timeout
-                "-n"  # No preview
-            ]
-            
-            # Execute the command
-            subprocess.run(command, check=True, capture_output=True, text=True)
-            
-            # Read the captured image
-            frame = cv2.imread(temp_path)
-            if frame is None:
-                raise RuntimeError("Failed to read captured image from temporary file.")
-                
-            return frame
+def get_embedding(face_img):
+    img = cv2.resize(face_img, (F_W, F_H))
+    img = np.expand_dims(img.astype(np.float32) / 255.0, axis=0)
+    face_interpreter.set_tensor(f_input_idx, img)
+    face_interpreter.invoke()
+    return face_interpreter.get_tensor(f_output_idx)[0]
 
-        except FileNotFoundError:
-            raise RuntimeError("rpicam-still command not found. Make sure rpicam-apps is installed.")
-        except subprocess.CalledProcessError as e:
-            error_message = f"rpicam-still failed with exit code {e.returncode}\nStderr: {e.stderr}"
-            logging.error(error_message)
-            raise RuntimeError(error_message)
-        finally:
-            # Clean up the temporary file
-            if os.path.exists(temp_path):
-                os.remove(temp_path)
+def detect_face(frame):
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    results = detector.process(rgb)
+    if not results.detections:
+        return None
+    det = results.detections[0].location_data.relative_bounding_box
+    h, w, _ = frame.shape
+    x, y, ww, hh = int(det.xmin * w), int(det.ymin * h), int(det.width * w), int(det.height * h)
+    face_crop = frame[y:y+hh, x:x+ww]
+    return face_crop if face_crop.size > 0 else None
 
-def detect_faces(frame_bgr):
-    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
-    faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5,
-                                          minSize=(80, 80), flags=cv2.CASCADE_SCALE_IMAGE)
-    boxes = [(x, y, w, h) for (x, y, w, h) in faces]
-    return boxes
+def recognize_user(frame, threshold=0.4):
+    face_crop = detect_face(frame)
+    if face_crop is None:
+        return None
+    emb = get_embedding(face_crop)
+    best_user, best_score = None, -1
+    for user, stored_emb in encodings_data.items():
+        stored_emb = np.array(stored_emb)
+        score = np.dot(emb, stored_emb) / (np.linalg.norm(emb) * np.linalg.norm(stored_emb))
+        if score > best_score:
+            best_user, best_score = user, score
+    if best_score > threshold:
+        return best_user
+    return None
 
-def crop_face(frame, box):
-    x,y,w,h=box
-    return frame[max(0,y):y+h, max(0,x):x+w]
+# -----------------------
+# Pill classifier
+# -----------------------
+pill_model = TFLiteModel(model_path=PILL_MODEL, labels_path=LABELS_FILE)
 
-def embed_face(face,size:int=128)->np.ndarray:
-    face=cv2.cvtColor(face,cv2.COLOR_BGR2RGB)
-    face=cv2.resize(face,(size,size))
-    v=face.astype(np.float32).flatten()
-    v=(v-np.mean(v))/(np.std(v)+1e-10)
-    v=v/(np.linalg.norm(v)+1e-10)
-    return v.astype(np.float32)
+def classify_pill(frame):
+    res = pill_model.predict_from_frame(frame, top_k=1)
+    top = res["topk"][0]
+    return top["label"], top["confidence"]
 
-def cosine_similarity(a,b): return float(np.dot(a,b)/(np.linalg.norm(a)*np.linalg.norm(b)+1e-10))
+# -----------------------
+# Servo setup with pigpio (direct pulse widths)
+# -----------------------
+SERVO_PINS = {"Paracetamol": 18, "Ibuprofen": 19}
+pi = pigpio.pi()
+if not pi.connected:
+    raise SystemExit("Start pigpiod first: sudo systemctl start pigpiod")
 
-# ----------------------
-# Enroll
-# ----------------------
-def enroll(username:str,pill:str,image:Optional[str]=None,camera_index:int=0):
-    frame=cv2.imread(image) if image else capture_frame(camera_index)
-    boxes=detect_faces(frame)
-    if not boxes: 
-        logging.warning("No face detected for enrollment")
-        return False
-    box=max(boxes,key=lambda b:b[2]*b[3])
-    enc=embed_face(crop_face(frame,box))
-    db=load_db(); db.setdefault(username,[]).append(enc); save_db(db)
-    mapping=load_map(); mapping[username]=pill; save_map(mapping)
-    logging.info("Enrolled %s with pill %s",username,pill)
-    return True
+def set_servo(pill, pulse):
+    """Directly set servo pulse width in µs (500–2500)."""
+    if pill not in SERVO_PINS:
+        return
+    pin = SERVO_PINS[pill]
+    pi.set_servo_pulsewidth(pin, pulse)
+    logger.debug(f"{pill}: pulse {pulse} µs")
 
-# ----------------------
-# Authenticate
-# ----------------------
-def authenticate(camera_index:int=0,threshold:float=0.6,timeout:float=10, show_preview: bool = False):
-    logging.info("Starting authentication...")
-    start=time.time()
-    db=load_db()
-    mapping=load_map()
+def dispense_pill(pill):
+    logger.info(f"Dispensing {pill}...")
+    set_servo(pill, 2000)   # push
+    time.sleep(1)
+    set_servo(pill, 1000)   # return
+    time.sleep(0.5)
+    pi.set_servo_pulsewidth(SERVO_PINS[pill], 0)  # release
+    logger.success(f"{pill} dispensed.")
 
-    while time.time() - start < timeout:
-        try:
-            logging.info("Capturing frame...")
-            frame = capture_frame(camera_index=camera_index)
-            logging.info("Frame captured successfully.")
-        except Exception as e:
-            logging.error(f"Error capturing frame: {e}")
-            return False, None, None, None
+def cleanup_servos():
+    for pin in SERVO_PINS.values():
+        pi.set_servo_pulsewidth(pin, 0)
+    pi.stop()
+    logger.info("Servos released.")
 
-        boxes = detect_faces(frame)
-        best_user, best_score, pill = None, -1, None
-        match_found = False
+# -----------------------
+# PiCam capture (auto-detect rpicam/libcamera)
+# -----------------------
+def capture_picam_frame():
+    tmp_file = os.path.join(DEBUG_DIR, "pill.jpg")
+    cmd = None
+    if shutil.which("rpicam-still"):
+        cmd = ["rpicam-still", "-o", tmp_file, "-n", "--width", "640", "--height", "480", "-t", "1000"]
+    elif shutil.which("libcamera-jpeg"):
+        cmd = ["libcamera-jpeg", "-o", tmp_file, "-n", "--width", "640", "--height", "480"]
+    else:
+        logger.error("No PiCam capture tool found (install rpicam-apps or libcamera-apps)")
+        return None
+    try:
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        frame = cv2.imread(tmp_file)
+        if frame is None:
+            raise RuntimeError("cv2 failed to read PiCam frame")
+        logger.info(f"Saved pill snapshot: {tmp_file}")
+        return frame
+    except Exception as e:
+        logger.error(f"PiCam capture failed: {e}")
+        return None
 
-        if boxes:
-            box = max(boxes, key=lambda b: b[2] * b[3])
-            enc = embed_face(crop_face(frame, box))
-            
-            for u, encs in db.items():
-                for s in encs:
-                    sc = cosine_similarity(enc, s)
-                    if sc > best_score:
-                        best_score, best_user = sc, u
-            
-            if best_user and best_score >= threshold:
-                pill = mapping.get(best_user)
-                match_found = True
-                logging.info(f"Match found: {best_user} with score {best_score}")
-                if show_preview:
-                    x, y, w, h = box
-                    cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 2)
-                    label = f"{best_user} ({best_score:.2f})"
-                    cv2.putText(frame, label, (x, y - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 0), 2)
+# -----------------------
+# USB camera auto-detect
+# -----------------------
+def open_usb_camera():
+    for idx in [0, 1]:
+        cap = cv2.VideoCapture(f"/dev/video{idx}")
+        ret, frame = cap.read()
+        if ret and frame is not None:
+            logger.info(f"Using USB camera at /dev/video{idx}")
+            return cap
+        cap.release()
+    logger.error("No working USB camera found!")
+    return None
 
-        if show_preview:
-            cv2.imshow("Authentication", frame)
-            if cv2.waitKey(1) & 0xFF == ord('q'):
-                break
-        
-        if match_found:
-            if show_preview:
-                cv2.destroyAllWindows()
-            logging.info("Authentication successful.")
-            return True, best_user, pill, best_score
+# -----------------------
+# Enrollment
+# -----------------------
+def enroll_user():
+    name = input("Enter new username: ").strip()
+    pill = input("Assign pill (Paracetamol/Ibuprofen): ").strip()
+    if pill not in SERVO_PINS:
+        logger.error("Invalid pill! Only Paracetamol/Ibuprofen allowed.")
+        return
+    cap = open_usb_camera()
+    if cap is None:
+        return
+    logger.info("Show your face to enroll...")
+    embeddings = []
+    count = 0
+    while len(embeddings) < 5:
+        ret, frame = cap.read()
+        if not ret:
+            break
+        face_crop = detect_face(frame)
+        if face_crop is not None:
+            emb = get_embedding(face_crop)
+            embeddings.append(emb)
+            count += 1
+            snapshot_path = os.path.join(DEBUG_DIR, f"enroll_{name}_{count}.jpg")
+            cv2.imwrite(snapshot_path, face_crop)
+            logger.info(f"Captured embedding {len(embeddings)}/5 -> {snapshot_path}")
+            time.sleep(0.5)
+    cap.release()
+    if embeddings:
+        avg_emb = np.mean(embeddings, axis=0)
+        encodings_data[name] = avg_emb
+        user_pills[name] = pill
+        with open(ENC_FILE, "wb") as f:
+            pickle.dump(encodings_data, f)
+        with open(USER_FILE, "w") as f:
+            json.dump(user_pills, f, indent=2)
+        logger.success(f"User {name} enrolled with pill {pill}")
+    else:
+        logger.error("Enrollment failed, no face detected.")
 
-    if show_preview:
-        cv2.destroyAllWindows()
-    logging.info("Authentication timed out.")
-    return False, None, None, None
+# -----------------------
+# Authentication + dispense
+# -----------------------
+def authenticate_and_dispense():
+    cap = open_usb_camera()
+    if cap is None:
+        return
+    logger.info("Waiting for user...")
+    user = None
+    frame_to_save = None
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
+        candidate = recognize_user(frame, threshold=0.4)
+        if candidate:
+            user = candidate
+            frame_to_save = frame.copy()
+            logger.success(f"User recognized: {user}")
+            break
+    cap.release()
+    if not user:
+        logger.error("Authentication failed!")
+        return
+    if frame_to_save is not None:
+        face_path = os.path.join(DEBUG_DIR, f"auth_{user}.jpg")
+        cv2.imwrite(face_path, frame_to_save)
+        logger.info(f"Saved face snapshot: {face_path}")
 
-# ----------------------
-# CLI
-# ----------------------
-def main():
-    ap=argparse.ArgumentParser()
-    sub=ap.add_subparsers(dest="cmd",required=True)
-    e=sub.add_parser("enroll"); e.add_argument("--username",required=True); e.add_argument("--pill",required=True); g=e.add_mutually_exclusive_group(required=True)
-    g.add_argument("--image"); g.add_argument("--camera",action="store_true")
-    a=sub.add_parser("auth"); a.add_argument("--timeout",type=float,default=10)
-    a.add_argument("--show", action="store_true", help="Show camera preview during authentication.")
-    args=ap.parse_args()
+    pill = user_pills[user]
+    dispense_pill(pill)
 
-    if args.cmd=="enroll":
-        ok=enroll(args.username,args.pill,image=args.image if args.image else None,camera_index=0)
-        print("ENROLL_OK" if ok else "ENROLL_FAIL")
-    if args.cmd=="auth":
-        m,u,p,s=authenticate(timeout=args.timeout, show_preview=args.show)
-        if m: print("AUTH_OK",u,p,s)
-        else: print("AUTH_FAIL")
+    logger.info("Capturing dispensed pill with PiCam...")
+    frame = capture_picam_frame()
+    if frame is None:
+        return
+    predicted, conf = classify_pill(frame)
+    if predicted == pill:
+        logger.success(f"✅ Correct pill dispensed for {user}: {pill}")
+    else:
+        logger.warning(f"❌ Mismatch! Expected {pill}, got {predicted} (conf {conf:.2f})")
 
-if __name__=="__main__":
-    main()
+# -----------------------
+# Main
+# -----------------------
+if __name__ == "__main__":
+    try:
+        mode = input("Choose mode: [enroll/auth] ").strip().lower()
+        if mode == "enroll":
+            enroll_user()
+        elif mode == "auth":
+            authenticate_and_dispense()
+        else:
+            logger.error("Invalid option!")
+    finally:
+        cleanup_servos()
+
