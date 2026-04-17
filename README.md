@@ -1,400 +1,477 @@
-<![CDATA[<div align="center">
+# Veri-Dose
 
-# 💊 Veri-Dose
+AI-assisted smart pill dispensing and verification system designed for Raspberry Pi deployment and desktop-side development.
 
-### AI-Powered Smart Pill Dispensing & Verification System
+![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776AB?logo=python&logoColor=white)
+![Flask](https://img.shields.io/badge/Flask-Web%20Interface-000000?logo=flask&logoColor=white)
+![TensorFlow%20Lite](https://img.shields.io/badge/TensorFlow%20Lite-Quantized%20Model-FF6F00?logo=tensorflow&logoColor=white)
+![Raspberry%20Pi](https://img.shields.io/badge/Raspberry%20Pi-Supported-C51A4A?logo=raspberrypi&logoColor=white)
 
-[![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776AB?logo=python&logoColor=white)](https://python.org)
-[![TensorFlow Lite](https://img.shields.io/badge/TFLite-INT8%20Quantized-FF6F00?logo=tensorflow&logoColor=white)](https://www.tensorflow.org/lite)
-[![Raspberry Pi](https://img.shields.io/badge/Raspberry%20Pi-Supported-C51A4A?logo=raspberrypi&logoColor=white)](https://www.raspberrypi.org)
-[![Flask](https://img.shields.io/badge/Flask-Web%20UI-000000?logo=flask&logoColor=white)](https://flask.palletsprojects.com)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+## Table of Contents
 
-*An intelligent medication dispensing system that combines facial recognition, servo-actuated hardware, and deep learning–based pill classification to ensure patients receive the correct medication — every time.*
+- [Overview](#overview)
+- [Core Features](#core-features)
+- [Interactive Project Guide](#interactive-project-guide)
+- [System Architecture](#system-architecture)
+- [Workflow Diagrams](#workflow-diagrams)
+- [Repository Structure](#repository-structure)
+- [Models and Dataset](#models-and-dataset)
+- [Hardware Requirements](#hardware-requirements)
+- [Software Requirements](#software-requirements)
+- [Installation](#installation)
+- [How to Run](#how-to-run)
+- [Validation](#validation)
+- [Known Integration Notes](#known-integration-notes)
+- [License](#license)
 
----
+## Overview
 
-</div>
+Veri-Dose is a smart medication dispensing prototype that combines:
 
-## 📋 Table of Contents
+- facial authentication for user identification
+- servo-driven dispensing for pill release
+- image-based verification using a quantized TensorFlow Lite model
+- a Flask web interface for enrollment, authentication, and cycle execution
 
-- [Overview](#-overview)
-- [Key Features](#-key-features)
-- [System Architecture](#-system-architecture)
-- [Project Structure](#-project-structure)
-- [Hardware Requirements](#-hardware-requirements)
-- [Software Prerequisites](#-software-prerequisites)
-- [Installation](#-installation)
-- [Usage](#-usage)
-- [ML Models](#-ml-models)
-- [Dataset](#-dataset)
-- [Web Interface](#-web-interface)
-- [API Reference](#-api-reference)
-- [Contributing](#-contributing)
-- [License](#-license)
+The project is structured so it can be developed on a desktop machine and later deployed to Raspberry Pi hardware. On Raspberry Pi, the intended flow is face authentication followed by pill dispensing and camera-based verification. On desktop systems without Pi hardware, parts of the flow can be simulated using the included dataset.
 
----
-
-## 🧠 Overview
-
-**Veri-Dose** is an end-to-end smart medication management system designed to reduce pill dispensing errors — a critical concern in healthcare. The system operates in three stages:
-
-1. **Authenticate** — Identifies the patient using real-time facial recognition (MobileFaceNet embeddings via MediaPipe).
-2. **Dispense** — Actuates a servo motor to release the patient's pre-assigned medication from the correct compartment.
-3. **Verify** — Captures an image of the dispensed pill and classifies it using a quantized TFLite CNN model with temperature-scaled calibration to confirm the correct medication was dispensed.
-
-The system runs on a **Raspberry Pi** for edge deployment and also supports a **desktop simulation mode** (Windows/macOS/Linux) for development and testing without hardware.
-
----
-
-## ✨ Key Features
+## Core Features
 
 | Feature | Description |
-|---|---|
-| 🔐 **Facial Authentication** | MobileFaceNet-based face embedding with cosine similarity matching |
-| 🤖 **AI Pill Classification** | INT8 quantized TFLite model with temperature-scaled probability calibration |
-| ⚙️ **Servo-Actuated Dispensing** | PWM-controlled servo motors via `pigpio` for precise pill release |
-| 🌐 **Web Dashboard** | Flask-based UI with live camera preview, enrollment, and dispense controls |
-| 🖥️ **Simulation Mode** | Full software pipeline on desktop — uses dataset images instead of live camera |
-| 📸 **Dual Camera Support** | USB camera for face auth + Pi Camera Module for pill verification |
-| 📊 **Calibrated Confidence** | Temperature scaling ensures reliable, well-calibrated prediction probabilities |
-| 🔄 **End-to-End Orchestration** | Single-command full cycle: authenticate → dispense → verify |
+| --- | --- |
+| Facial authentication | MediaPipe face detection with MobileFaceNet embeddings |
+| Pill verification | Quantized TFLite image classifier with temperature scaling |
+| Web interface | Flask-based browser UI for common actions |
+| Hardware integration | Servo and Pi camera workflow for Raspberry Pi |
+| Desktop simulation | Dataset-backed fallback path when Pi GPIO is unavailable |
+| Debug outputs | Saved enrollment and verification frames under `src/debug_frames/` |
 
----
+## Interactive Project Guide
 
-## 🏗️ System Architecture
+<details>
+<summary><strong>What problem does Veri-Dose solve?</strong></summary>
 
+Medication dispensing errors can happen when the wrong patient is identified or the wrong pill is released. Veri-Dose aims to reduce that risk by combining identity verification and pill-image verification in a single workflow.
+
+</details>
+
+<details>
+<summary><strong>Who is this repository useful for?</strong></summary>
+
+- students building an embedded AI healthcare prototype
+- developers working on Raspberry Pi computer vision systems
+- teams experimenting with human identification plus physical actuation workflows
+- anyone documenting an end-to-end AI plus hardware demo project
+
+</details>
+
+<details>
+<summary><strong>What is inside the repository?</strong></summary>
+
+- application code under `src/`
+- pill-classification model files under `models/`
+- a balanced dataset under `Augmented_Dataset_Balanced/`
+- hardware notes under `hardware/`
+- validation scripts under `validation/`
+
+</details>
+
+## System Architecture
+
+The architecture combines user recognition, pill assignment lookup, physical actuation, and post-dispense image verification.
+
+```mermaid
+flowchart LR
+    A["User at device"] --> B["USB Camera / Face Capture"]
+    B --> C["Face Detection and Embedding"]
+    C --> D["Stored Encodings Lookup"]
+    D --> E["Assigned Pill Selection"]
+    E --> F["Servo Control"]
+    F --> G["Pill Dispensed"]
+    G --> H["Pi Camera / Pill Capture"]
+    H --> I["TFLite Pill Classifier"]
+    I --> J["Verification Check"]
+    J --> K["Result in Logs / Flask UI"]
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                        Veri-Dose System                         │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  ┌──────────────┐    ┌──────────────┐    ┌──────────────────┐   │
-│  │  USB Camera   │───▶│  Face Auth   │───▶│  User Lookup     │   │
-│  │  (OpenCV)     │    │ (MobileFace  │    │  (encodings.pkl  │   │
-│  └──────────────┘    │  Net + MP)   │    │  + user_pills)   │   │
-│                      └──────────────┘    └────────┬─────────┘   │
-│                                                   │              │
-│                                          ┌────────▼─────────┐   │
-│                                          │  Servo Control    │   │
-│                                          │  (pigpio PWM)     │   │
-│                                          └────────┬─────────┘   │
-│                                                   │              │
-│  ┌──────────────┐    ┌──────────────┐    ┌────────▼─────────┐   │
-│  │  Pi Camera    │───▶│  TFLite CNN  │───▶│  Verification    │   │
-│  │  (rpicam)     │    │  (INT8 +     │    │  (match check)   │   │
-│  └──────────────┘    │  temp. scale) │    └──────────────────┘   │
-│                      └──────────────┘                            │
-│                                                                 │
-│  ┌──────────────────────────────────────────────────────────┐   │
-│  │               Flask Web Interface (:5000)                 │   │
-│  │   Enroll  │  Authenticate  │  Full Cycle  │  Logs        │   │
-│  └──────────────────────────────────────────────────────────┘   │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+
+### Architecture Explanation
+
+1. The user appears in front of the camera.
+2. A face image is captured and processed for authentication.
+3. Stored face embeddings are compared against the live embedding.
+4. If a valid match is found, the system loads the pill assigned to that user.
+5. A servo is triggered to dispense the expected medication.
+6. A second image is captured for pill verification.
+7. The pill image is passed through the TensorFlow Lite classifier.
+8. The prediction is compared to the expected pill label.
+9. The final result is exposed through logs and the Flask interface.
+
+### System Layers
+
+```mermaid
+flowchart TD
+    A["Presentation Layer"] --> A1["Flask Web UI"]
+    B["Application Layer"] --> B1["orchestrator.py"]
+    B --> B2["face_auth.py"]
+    B --> B3["camera_capture.py"]
+    B --> B4["servo_control.py"]
+    C["ML Layer"] --> C1["MobileFaceNet TFLite Model"]
+    C --> C2["Pill Classification TFLite Model"]
+    D["Data Layer"] --> D1["auth/encodings.pkl"]
+    D --> D2["auth/user_pills.json"]
+    D --> D3["models/labels.txt"]
+    D --> D4["models/T_val.json"]
+    E["Hardware Layer"] --> E1["USB Camera"]
+    E --> E2["Pi Camera"]
+    E --> E3["Servo Motor"]
 ```
 
----
+## Workflow Diagrams
 
-## 📁 Project Structure
+This section documents the major project workflows in a more detailed and GitHub-friendly way.
 
+### 1. User Enrollment Workflow
+
+User enrollment captures face samples and stores a persistent mapping between a user and a pill label.
+
+```mermaid
+flowchart TD
+    A["Start Enrollment"] --> B["Enter Username"]
+    B --> C["Assign Pill Label"]
+    C --> D["Open Camera"]
+    D --> E["Capture Multiple Face Frames"]
+    E --> F["Detect Face in Each Frame"]
+    F --> G["Generate Embeddings"]
+    G --> H["Average Embeddings"]
+    H --> I["Save encodings.pkl"]
+    I --> J["Save user_pills.json"]
+    J --> K["Enrollment Complete"]
 ```
+
+#### Detailed Enrollment Steps
+
+1. The operator starts enrollment from the UI or script.
+2. A username is provided.
+3. A pill label is assigned to that user.
+4. The camera captures multiple face samples.
+5. Face crops are converted to embeddings.
+6. An averaged embedding is stored in `src/auth/encodings.pkl`.
+7. The user-to-pill assignment is stored in `src/auth/user_pills.json`.
+8. Debug snapshots may be saved to `src/debug_frames/`.
+
+<details>
+<summary><strong>Enrollment notes</strong></summary>
+
+- better lighting improves embedding quality
+- the current code expects consistent label naming
+- enrollment artifacts are written locally inside the repository
+
+</details>
+
+### 2. Authentication and Dispense Workflow
+
+This is the main operational flow for the project.
+
+```mermaid
+flowchart TD
+    A["Start Cycle"] --> B["Capture Live Face Frame"]
+    B --> C["Recognize User"]
+    C --> D{"User Matched?"}
+    D -->|"No"| E["Stop with auth_failed"]
+    D -->|"Yes"| F["Fetch Assigned Pill"]
+    F --> G["Trigger Servo for Pill"]
+    G --> H["Capture Pill Image"]
+    H --> I["Run TFLite Inference"]
+    I --> J{"Prediction Matches Expected?"}
+    J -->|"Yes"| K["Return success"]
+    J -->|"No"| L["Return verification_failed"]
+```
+
+#### Detailed Authentication and Dispense Steps
+
+1. The cycle begins from `src/orchestrator.py`.
+2. `src/face_auth.py` attempts to recognize the user.
+3. If no user is matched, the cycle stops early.
+4. If a user is recognized, their assigned pill label is loaded.
+5. The servo is moved to the expected dispensing position.
+6. The dispensed pill is captured by camera.
+7. `src/inference_tflite.py` predicts the pill class.
+8. The expected and predicted labels are compared.
+9. The system returns a success or verification-failed result.
+
+### 3. Web Application Workflow
+
+The Flask UI is the main interactive surface for the repository.
+
+```mermaid
+flowchart LR
+    A["Open Flask App"] --> B["Home Page"]
+    B --> C["Enroll User"]
+    B --> D["Authenticate User"]
+    B --> E["Run Full Cycle"]
+    B --> F["View Logs"]
+    C --> G["face_auth module"]
+    D --> H["authentication flow"]
+    E --> I["orchestrator flow"]
+    F --> J["system.log"]
+```
+
+#### Web UI Routes
+
+| Route | Purpose |
+| --- | --- |
+| `/` | Main dashboard |
+| `/video_feed` | Live camera stream |
+| `/enroll` | User enrollment |
+| `/auth` | Authentication attempt |
+| `/dispense` | Full dispensing cycle |
+| `/logs` | Read current log output |
+
+### 4. Desktop Simulation Workflow
+
+When Raspberry Pi GPIO support is unavailable, the repository can still simulate the verification stage using stored dataset images.
+
+```mermaid
+flowchart TD
+    A["Run on Desktop"] --> B["Check GPIO Availability"]
+    B --> C{"Running on Pi?"}
+    C -->|"Yes"| D["Use Servo and Camera"]
+    C -->|"No"| E["Pick Dataset Image"]
+    E --> F["Run TFLite Inference"]
+    F --> G["Compare Expected and Predicted Label"]
+    G --> H["Return Simulated Result"]
+```
+
+#### Desktop Simulation Notes
+
+- simulation is mainly handled inside `src/camera_capture.py`
+- a random dataset image is selected from the expected class
+- this is useful for development, demo runs, and classifier checks without hardware
+
+### 5. State Diagram for the Full Device Flow
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> WaitingForFace
+    WaitingForFace --> Authenticated: user matched
+    WaitingForFace --> AuthFailed: timeout / no match
+    Authenticated --> Dispensing
+    Dispensing --> CapturingPill
+    CapturingPill --> Verifying
+    Verifying --> Success: expected == predicted
+    Verifying --> VerificationFailed: mismatch
+    AuthFailed --> Idle
+    Success --> Idle
+    VerificationFailed --> Idle
+```
+
+## Repository Structure
+
+```text
 Veridose/
-├── models/                              # Pre-trained ML models
-│   ├── final_model_finetuned_int8_calibrated.tflite   # Pill classifier (INT8 quantized)
-│   ├── labels.txt                       # Class labels: Aspirin, Cetirizine, Ibuprofen, Paracetamol
-│   └── T_val.json                       # Temperature scaling calibration parameter
-│
-├── src/                                 # Core application source code
-│   ├── inference_tflite.py              # TFLite inference engine with calibration
-│   ├── face_auth.py                     # Face detection, embedding, enrollment & auth
-│   ├── camera_capture.py                # Camera capture + dispense-and-verify pipeline
-│   ├── servo_control.py                 # Servo motor driver (GPIO / simulation)
-│   ├── orchestrator.py                  # End-to-end cycle controller
-│   ├── web_app.py                       # Flask web interface
-│   ├── camera_lock.py                   # Thread-safe camera access lock
-│   ├── logger.py                        # Logging utilities
-│   ├── setup.ps1                        # Windows environment setup (PowerShell)
-│   ├── requirements.txt                 # Python deps (Windows / dev machine)
-│   ├── auth/                            # Enrolled user data
-│   │   ├── encodings.pkl                # Serialized face embeddings
-│   │   └── user_pills.json              # User → pill assignment mapping
-│   ├── models/                          # Face embedding model
-│   │   └── mobilefacenet.tflite         # MobileFaceNet face recognition model
-│   ├── static/                          # Web app static assets
-│   └── debug_frames/                    # Debug snapshots from enrollment & auth
-│
-├── Augmented_Dataset_Balanced/          # Pill image dataset (augmented & balanced)
-│   ├── train/                           # Training split
-│   │   ├── Aspirin/
-│   │   ├── Cetirizine/
-│   │   ├── Ibuprofen/
-│   │   └── Paracetamol/
-│   ├── val/                             # Validation split
-│   └── test/                            # Test split
-│
-├── hardware/                            # Hardware documentation
-│   ├── README.md                        # Hardware assembly guide
-│   └── wiring_diagram.png               # GPIO wiring schematic
-│
-├── validation/                          # Testing & validation scripts
-│   └── run_batch_test.py                # Batch inference accuracy testing
-│
-├── docs/                                # Project documentation
-│   └── quick_start.md                   # Quick start guide
-│
-├── requirements.txt                     # Python dependencies (Windows / dev)
-├── requirements_rpi.txt                 # Python dependencies (Raspberry Pi)
-├── setup.sh                             # Raspberry Pi environment setup (Bash)
-├── servo_test.py                        # Standalone servo calibration utility
-└── .gitignore                           # Git ignore rules
+|-- Augmented_Dataset_Balanced/   Balanced pill image dataset
+|   |-- train/
+|   |-- val/
+|   `-- test/
+|-- docs/                         Additional project documentation
+|-- hardware/                     Hardware notes and wiring diagram
+|-- models/                       Pill-classification model files
+|-- src/                          Main application source
+|   |-- auth/                     Stored user embeddings and pill mapping
+|   |-- debug_frames/             Debug and captured image outputs
+|   |-- models/                   Face-recognition model
+|   `-- static/                   Flask static output
+|-- validation/                   Validation scripts
+|-- requirements.txt             Desktop dependencies
+|-- requirements_rpi.txt         Raspberry Pi dependencies
+|-- servo_test.py                Servo calibration utility
+`-- setup.sh                     Raspberry Pi environment setup
 ```
 
----
+## Models and Dataset
 
-## 🔧 Hardware Requirements
+### Included Model Assets
 
-| Component | Purpose | Details |
-|---|---|---|
-| **Raspberry Pi 4/5** | Main compute unit | 2 GB+ RAM recommended |
-| **USB Webcam** | Face authentication | Any UVC-compatible camera |
-| **Pi Camera Module** | Pill image capture | v2 or v3; uses `rpicam-still` |
-| **SG90 Servo Motor(s)** | Pill dispensing actuation | 1 per pill compartment |
-| **5V Power Supply** | Power the servos | External supply recommended for multiple servos |
-| **Jumper Wires** | GPIO connections | Male-to-female for Pi GPIO header |
+| File | Purpose |
+| --- | --- |
+| `models/final_model_finetuned_int8_calibrated.tflite` | Pill classifier |
+| `models/labels.txt` | Pill class labels |
+| `models/T_val.json` | Temperature scaling parameter |
+| `src/models/mobilefacenet.tflite` | Face embedding model |
 
-### GPIO Pin Mapping
+### Pill Classes
 
-| Pill | GPIO Pin | Physical Pin |
-|---|---|---|
-| Paracetamol | GPIO 18 | Pin 12 |
-| Ibuprofen | GPIO 19 | Pin 35 |
+- Aspirin
+- Cetirizine
+- Ibuprofen
+- Paracetamol
 
-> **Note:** The `servo_control.py` module supports 4 pill compartments mapped to angles: Aspirin (0°), Paracetamol (45°), Ibuprofen (90°), Cetirizine (135°).
+### Dataset Summary
 
----
+The dataset under `Augmented_Dataset_Balanced/` currently contains:
 
-## 💻 Software Prerequisites
+| Split | Images per class | Total images |
+| --- | ---: | ---: |
+| Train | 69 | 276 |
+| Validation | 16 | 64 |
+| Test | 15 | 60 |
 
-- **Python 3.10** (Windows / dev) or **Python 3.11** (Raspberry Pi)
-- **pigpiod** daemon (Raspberry Pi only — for servo control)
-- **rpicam-apps** or **libcamera-apps** (Raspberry Pi only — for Pi Camera)
-- **OpenCV**, **TensorFlow / TFLite Runtime**, **MediaPipe**, **Flask**
+Total labeled images: `400`
 
----
+### Data Flow Through the ML Pipeline
 
-## 🚀 Installation
-
-### Raspberry Pi (Production)
-
-```bash
-# Clone the repository
-git clone https://github.com/<your-username>/Veridose.git
-cd Veridose
-
-# Run the automated setup script
-chmod +x setup.sh
-./setup.sh
-
-# Activate the virtual environment
-source venv311/bin/activate
-
-# Start the pigpio daemon (required for servo control)
-sudo systemctl start pigpiod
+```mermaid
+flowchart LR
+    A["Input Image"] --> B["Resize and Preprocess"]
+    B --> C["TFLite Inference"]
+    C --> D["Raw Output / Logits"]
+    D --> E["Temperature Scaling"]
+    E --> F["Calibrated Probabilities"]
+    F --> G["Top Prediction"]
 ```
 
-### Windows (Development / Simulation)
+## Hardware Requirements
+
+Expected hardware for Raspberry Pi deployment:
+
+- Raspberry Pi 4 or Raspberry Pi 5
+- USB webcam for user-face capture
+- Raspberry Pi camera for pill verification
+- servo motor such as SG90
+- stable 5V power supply
+- jumper wires and mounting structure
+
+### Hardware Interaction Path
+
+```mermaid
+flowchart LR
+    A["Raspberry Pi"] --> B["USB Camera"]
+    A --> C["Pi Camera"]
+    A --> D["GPIO / pigpio"]
+    D --> E["Servo Motor"]
+```
+
+### Important Hardware Note
+
+The current repository contains more than one servo mapping approach:
+
+- `src/servo_control.py` uses a single pin and angle map for four labels
+- `src/face_auth.py` uses GPIO pin mappings for two labels
+
+That should be unified before production deployment.
+
+## Software Requirements
+
+### Desktop / Development
+
+- Python `3.10`
+- dependencies from `requirements.txt`
+- TensorFlow, OpenCV, Flask, MediaPipe, and utilities
+
+### Raspberry Pi
+
+- Python `3.11`
+- dependencies from `requirements_rpi.txt`
+- `pigpiod`
+- `rpicam-still` or `libcamera-jpeg`
+
+## Installation
+
+### Desktop Setup
 
 ```powershell
-# Clone the repository
 git clone https://github.com/<your-username>/Veridose.git
 cd Veridose
 
-# Option A: Use the PowerShell setup script
-cd src
-.\setup.ps1
-
-# Option B: Manual setup
-py -3.10 -m venv venv310
-.\venv310\Scripts\Activate.ps1
+py -3.10 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
----
+Optional PowerShell helper:
 
-## 🎯 Usage
+```powershell
+cd src
+.\setup.ps1
+```
 
-### 1. Enroll a Patient
+### Raspberry Pi Setup
 
-Register a user's face and assign their medication:
+```bash
+git clone https://github.com/<your-username>/Veridose.git
+cd Veridose
+chmod +x setup.sh
+./setup.sh
+source venv311/bin/activate
+sudo systemctl start pigpiod
+```
+
+## How to Run
+
+### Run the Flask Interface
 
 ```bash
 cd src
-python face_auth.py enroll \
-  --username patientA \
-  --capture \
-  --num-captures 5 \
-  --camera-index 0 \
-  --show \
-  --countdown 3 \
-  --embed-model ../models/mobilefacenet.tflite
-```
-
-### 2. Authenticate a Patient
-
-Verify a patient's identity via facial recognition:
-
-```bash
-python face_auth.py auth \
-  --timeout 10 \
-  --threshold 0.6 \
-  --camera-index 0 \
-  --show \
-  --embed-model ../models/mobilefacenet.tflite
-```
-
-### 3. Run a Full Dispense Cycle
-
-Execute the complete authenticate → dispense → verify pipeline:
-
-```bash
-python orchestrator.py
-```
-
-### 4. Single Image Inference
-
-Classify a pill from a static image:
-
-```bash
-python inference_tflite.py --image ../Augmented_Dataset_Balanced/test/Aspirin/aspirin_001.jpg
-```
-
-### 5. Start the Web Interface
-
-Launch the Flask dashboard for browser-based control:
-
-```bash
 python web_app.py
 ```
 
-Then open **http://localhost:5000** in your browser.
+Open:
 
-### 6. Servo Calibration (Hardware Testing)
+```text
+http://localhost:5000
+```
 
-Test and calibrate servo pulse widths:
+### Run the Full Orchestrator
 
 ```bash
-# From the project root (requires pigpiod running)
+cd src
+python orchestrator.py
+```
+
+### Run Face Authentication Script
+
+```bash
+cd src
+python face_auth.py
+```
+
+The script currently expects interactive mode selection such as:
+
+- `enroll`
+- `auth`
+
+### Run Servo Calibration
+
+```bash
 python servo_test.py
 ```
 
----
+## Validation
 
-## 🧪 ML Models
+Validation-related code is located under `validation/`.
 
-### Pill Classifier
+Main validation script:
 
-| Property | Value |
-|---|---|
-| Architecture | Fine-tuned CNN (MobileNet-based) |
-| Quantization | INT8 (post-training quantized) |
-| Format | TensorFlow Lite (`.tflite`) |
-| Model Size | ~613 KB |
-| Classes | Aspirin, Cetirizine, Ibuprofen, Paracetamol |
-| Calibration | Temperature scaling (T = 0.334) |
+- `validation/run_batch_test.py`
 
-### Face Embedding Model
+Suggested validation directions for future work:
 
-| Property | Value |
-|---|---|
-| Architecture | MobileFaceNet |
-| Format | TensorFlow Lite (`.tflite`) |
-| Model Size | ~22.6 MB |
-| Output | 128-d face embedding vector |
-| Matching | Cosine similarity (threshold: 0.4–0.6) |
+- batch classifier accuracy checks
+- confusion matrix reporting
+- calibration analysis
+- end-to-end workflow regression tests
 
-### Temperature Scaling
+## Known Integration Notes
 
-The pill classifier uses **post-hoc temperature scaling** for calibrated probability outputs. The optimal temperature `T = 0.334` was determined on the validation set and is stored in `models/T_val.json`. All inference outputs pass through this calibration layer automatically.
+This README is written to match the repository as it currently exists. A few areas still need cleanup if the project is being prepared for serious deployment or public presentation:
 
----
+1. Flask routes and script APIs are not fully standardized across modules.
+2. Servo mapping logic is inconsistent between files.
+3. Some runtime artifacts and local-generated files are committed in the repository.
+4. There is currently no dedicated license file in the project root.
 
-## 📊 Dataset
+## License
 
-The `Augmented_Dataset_Balanced/` directory contains a curated, augmented dataset of pill images split into three subsets:
-
-| Split | Purpose |
-|---|---|
-| `train/` | Model training |
-| `val/` | Hyperparameter tuning & calibration |
-| `test/` | Final evaluation & simulation mode |
-
-Each split contains four class directories: `Aspirin/`, `Cetirizine/`, `Ibuprofen/`, `Paracetamol/`.
-
-In **simulation mode** (when running on a non-Pi machine), the system randomly selects images from the test set to simulate camera captures.
-
----
-
-## 🌐 Web Interface
-
-The Flask-based dashboard (`web_app.py`) provides:
-
-| Page | Route | Description |
-|---|---|---|
-| **Home** | `/` | Dashboard with action buttons and last result display |
-| **Enroll** | `/enroll` | Form-based user enrollment with live camera preview |
-| **Authenticate** | `/auth` | Face recognition authentication with camera feed |
-| **Full Cycle** | `/dispense` | One-click authenticate → dispense → verify pipeline |
-| **Logs** | `/logs` | View system logs |
-| **Video Feed** | `/video_feed` | MJPEG live camera stream |
-
-Access at `http://<pi-ip>:5000` after launching with `python web_app.py`.
-
----
-
-## 📡 API Reference
-
-### `inference_tflite.run_inference(image_path) → (label, confidence)`
-
-Classify a single pill image. Returns the predicted label and calibrated confidence score.
-
-### `TFLiteModel.predict_from_frame(frame, top_k=3) → dict`
-
-Run inference on an OpenCV BGR frame. Returns top-K predictions, all probabilities, and inference time.
-
-### `orchestrator.run_cycle(timeout=10) → dict`
-
-Execute a full dispense cycle. Returns status, user info, expected/predicted pill, confidence, and image path.
-
-### `camera_capture.dispense_and_verify(expected_label) → dict`
-
-Dispense a pill and verify it. Returns match status, predicted label, confidence, and image path.
-
-### `servo_control.dispense(pill_label, hold_time=0.8)`
-
-Actuate the servo to dispense the specified pill.
-
----
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/your-feature`)
-3. Commit your changes (`git commit -m 'Add your feature'`)
-4. Push to the branch (`git push origin feature/your-feature`)
-5. Open a Pull Request
-
----
-
-## 📄 License
-
-This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
-
----
-
-<div align="center">
-
-**Built with ❤️ for safer medication management**
-
-</div>
-]]>
+No license file is currently included in this repository. Add one before public redistribution if you want to define reuse terms clearly.
