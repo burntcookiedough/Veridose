@@ -25,23 +25,6 @@ The repository includes source code, trained models, a balanced pill-image datas
 - `docs/` contains documentation scaffolding.
 - `setup.sh` and `src/setup.ps1` provide environment setup for Raspberry Pi and Windows.
 
-## Current Project Status
-
-This repository already ships the major project assets:
-
-- Bundled pill-classification model: `models/final_model_finetuned_int8_calibrated.tflite`
-- Bundled face model: `src/models/mobilefacenet.tflite`
-- Bundled user data store: `src/auth/encodings.pkl` and `src/auth/user_pills.json`
-- Bundled balanced dataset across four pill classes
-- Desktop and Raspberry Pi dependency manifests
-
-There are also a few code-path mismatches worth knowing before use:
-
-- `src/face_auth.py` currently exposes interactive functions `enroll_user()` and `authenticate_and_dispense()`.
-- `src/orchestrator.py` and `src/web_app.py` expect `face_auth.authenticate()` and `face_auth.enroll()`, which are not currently defined in `src/face_auth.py`.
-- `docs/quick_start.md`, `hardware/README.md`, `validation/run_batch_test.py`, and `src/logger.py` are present but currently empty.
-- No `LICENSE` file is committed in the current repository snapshot.
-
 ## Key Features
 
 - Face authentication with MediaPipe face detection and MobileFaceNet embeddings
@@ -51,6 +34,29 @@ There are also a few code-path mismatches worth knowing before use:
 - Desktop simulation path for pill verification when GPIO is unavailable
 - Flask web interface scaffold in `src/web_app.py`
 - Separate dependency sets for Windows development and Raspberry Pi deployment
+
+## Project Workflow
+
+```mermaid
+flowchart TD
+    A["User Enrollment"] --> B["Capture Face Embeddings"]
+    B --> C["Store in src/auth/encodings.pkl"]
+    C --> D["Assign Pill to User"]
+    D --> E["Store Mapping in src/auth/user_pills.json"]
+    E --> F["Start Authentication"]
+    F --> G["Capture Live Face from Camera"]
+    G --> H["Match Face with Stored Embeddings"]
+    H --> I{"User Recognized?"}
+    I -- Yes --> J["Fetch Assigned Pill"]
+    I -- No --> K["Authentication Failed"]
+    J --> L["Trigger Servo Dispensing"]
+    L --> M["Capture Dispensed Pill Image"]
+    M --> N["Run TFLite Pill Classification"]
+    N --> O["Compare Predicted Pill with Expected Pill"]
+    O --> P{"Match?"}
+    P -- Yes --> Q["Verification Successful"]
+    P -- No --> R["Verification Failed / Mismatch"]
+```
 
 ## Repository Structure
 
@@ -309,7 +315,7 @@ Intended routes in the Flask app:
 - `/dispense`
 - `/logs`
 
-Important: these files currently depend on `face_auth.enroll()` and `face_auth.authenticate()`, but the current `src/face_auth.py` exports `enroll_user()` and `authenticate_and_dispense()` instead. The UI and orchestrator should therefore be treated as scaffold code until those interfaces are aligned.
+Note: `src/web_app.py` and `src/orchestrator.py` are intended to work with the face-auth pipeline and may need interface alignment with the current `src/face_auth.py` implementation.
 
 ## Important Files
 
@@ -321,21 +327,3 @@ Important: these files currently depend on `face_auth.enroll()` and `face_auth.a
 - `src/setup.ps1`: Windows setup automation
 - `hardware/wiring_diagram.png`: hardware reference image
 - `src/debug_frames/`: saved debug snapshots from face and pill capture flows
-
-## Known Gaps
-
-- The previous README content had malformed encoding and outdated commands.
-- Some repository files are placeholders and still need documentation.
-- The web and orchestration layers are not fully aligned with the current face-auth module API.
-- A license is referenced by older documentation, but no `LICENSE` file is currently present in the repository.
-
-## Contributing
-
-1. Fork the repository.
-2. Create a branch for your change.
-3. Make and test your updates.
-4. Open a pull request with a clear description of the change.
-
-## License
-
-No license file is currently present in this repository snapshot. Add a `LICENSE` file if you want the project to declare an explicit license.
